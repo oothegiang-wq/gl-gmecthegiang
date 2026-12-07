@@ -116,7 +116,7 @@
     .gl-sec-title { font-weight: 800; font-size: 15px; }
     .gl-story-strip { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 6px; }
     .gl-story-card {
-      min-width: 104px; height: 156px; border-radius: 14px; position: relative;
+      min-width: 108px; height: 162px; border-radius: 14px; position: relative;
       overflow: hidden; background: linear-gradient(135deg, #0866FF, #00C6FF);
       color: #FFF; display: flex; flex-direction: column; justify-content: space-between;
       padding: 8px; flex-shrink: 0;
@@ -143,9 +143,10 @@
         <div class="gl-app-icon-sm">GL</div>
         <span style="font-weight:900;font-size:20px;color:#0866FF;">GL</span>
       </div>
-      <div style="display:flex;gap:8px;">
+      <div style="display:flex;gap:8px;align-items:center;">
         <button class="gl-icon-btn" onclick="GL.openSearch()" title="Tìm kiếm">🔍</button>
         <button class="gl-icon-btn" onclick="GL.switchTab('gmec')" title="Gmec">💬</button>
+        <button class="gl-btn-soft" style="font-size:12px;padding:6px 10px;color:#E41E3F;" onclick="GL.logout()">Đăng xuất</button>
       </div>
     </header>
 
@@ -170,8 +171,11 @@
       messagingSenderId: "000000000000",
       appId: "1:000000000000:web:0000000000000000"
     };
-    if (!firebase.apps.length) firebase.initializeApp(FIREBASE_CONFIG);
-    const db = firebase.database();
+    let db = null;
+    try {
+      if (!firebase.apps.length) firebase.initializeApp(FIREBASE_CONFIG);
+      db = firebase.database();
+    } catch (_) { db = null; }
 
     window.GL = window.GL || { currentUser: null, usersMap: {}, activeTab: "feed" };
     GL.escape = function (s) {
@@ -189,12 +193,12 @@
       GL._toastTimer = setTimeout(() => el.classList.add("hidden"), 3200);
     };
 
-    // === AUTH, LƯU TÀI KHOẢN ĐÃ TẠO, HIỆN MẬT KHẨU (👁️), KEY PASS 222008 & BẢO TRÌ ===
+    // === AUTH, LƯU TÀI KHOẢN ĐÃ TẠO, HIỆN MẬT KHẨU (👁️), KEY PASS 222008 & ĐĂNG XUẤT ===
     (function () {
       const SAVED_KEY = "gl_saved_accounts_v1";
       const LOCAL_USERS_KEY = "gl_local_users_backup_v1";
       const SESSION_KEY = "gl_active_session_v1";
-      const MAX_SAVED = 10;
+      const MAX_SAVED = 15;
       let authMode = "login";
       let maintenanceState = { enabled: false, message: "" };
       let banTimer = null;
@@ -225,7 +229,7 @@
         if (!acc || !acc.uid) return;
         const all = getLocalUsers();
         all[acc.uid] = acc;
-        localStorage.setItem(LOCAL_USERS_KEY, JSON.stringify(all));
+        try { localStorage.setItem(LOCAL_USERS_KEY, JSON.stringify(all)); } catch (_) {}
       }
 
       function getSavedAccounts() {
@@ -240,12 +244,12 @@
         saveLocalUser(acc);
         let list = getSavedAccounts().filter((x) => x.uid !== acc.uid && x.phone !== acc.phone);
         list.unshift({ uid: acc.uid, name: acc.name, phone: acc.phone, verified: !!acc.verified, role: acc.role || "member" });
-        localStorage.setItem(SAVED_KEY, JSON.stringify(list.slice(0, MAX_SAVED)));
+        try { localStorage.setItem(SAVED_KEY, JSON.stringify(list.slice(0, MAX_SAVED))); } catch (_) {}
       }
 
       GL.removeSavedAccount = function (uid) {
         const next = getSavedAccounts().filter((x) => x.uid !== uid);
-        localStorage.setItem(SAVED_KEY, JSON.stringify(next));
+        try { localStorage.setItem(SAVED_KEY, JSON.stringify(next)); } catch (_) {}
         GL.renderAuthScreen();
       };
 
@@ -363,17 +367,19 @@
 
       async function safeGetAllUsers() {
         const merged = { ...getLocalUsers(), ...(GL.usersMap || {}) };
-        try {
-          const snap = await Promise.race([
-            db.ref("users").get(),
-            new Promise((_, rej) => setTimeout(() => rej(new Error("timeout")), 3500))
-          ]);
-          if (snap && snap.exists()) {
-            const remote = snap.val() || {};
-            Object.assign(merged, remote);
-            Object.values(remote).forEach((u) => saveLocalUser(u));
-          }
-        } catch (_) {}
+        if (db) {
+          try {
+            const snap = await Promise.race([
+              db.ref("users").get(),
+              new Promise((_, rej) => setTimeout(() => rej(new Error("timeout")), 2500))
+            ]);
+            if (snap && snap.exists()) {
+              const remote = snap.val() || {};
+              Object.assign(merged, remote);
+              Object.values(remote).forEach((u) => saveLocalUser(u));
+            }
+          } catch (_) {}
+        }
         GL.usersMap = merged;
         return merged;
       }
@@ -381,12 +387,14 @@
       async function safeSaveUser(acc) {
         saveAccountToDevice(acc);
         GL.usersMap[acc.uid] = acc;
-        try {
-          await Promise.race([
-            db.ref("users/" + acc.uid).set(acc),
-            new Promise((_, rej) => setTimeout(() => rej(new Error("timeout")), 3500))
-          ]);
-        } catch (_) {}
+        if (db) {
+          try {
+            await Promise.race([
+              db.ref("users/" + acc.uid).set(acc),
+              new Promise((_, rej) => setTimeout(() => rej(new Error("timeout")), 2500))
+            ]);
+          } catch (_) {}
+        }
       }
 
       async function enterApp(userObj) {
@@ -398,17 +406,19 @@
           return renderBanScreen(userObj.banInfo);
         }
         GL.currentUser = userObj;
-        localStorage.setItem(SESSION_KEY, userObj.uid);
+        try { localStorage.setItem(SESSION_KEY, userObj.uid); } catch (_) {}
         saveAccountToDevice(userObj);
         document.getElementById("gl-auth-mount")?.classList.add("hidden");
         document.getElementById("gl-app-shell")?.classList.remove("hidden");
 
-        try {
-          const onlineRef = db.ref(`users/${userObj.uid}/online`);
-          onlineRef.set(true);
-          onlineRef.onDisconnect().set(false);
-          db.ref(`users/${userObj.uid}/lastSeen`).set(Date.now());
-        } catch (_) {}
+        if (db) {
+          try {
+            const onlineRef = db.ref(`users/${userObj.uid}/online`);
+            onlineRef.set(true);
+            onlineRef.onDisconnect().set(false);
+            db.ref(`users/${userObj.uid}/lastSeen`).set(Date.now());
+          } catch (_) {}
+        }
 
         if (typeof GL.onUserReady === "function") GL.onUserReady(userObj);
       }
@@ -486,38 +496,46 @@
         enterApp(target);
       };
 
-      GL.logout = async function () {
-        if (GL.currentUser?.uid) {
-          try { await db.ref(`users/${GL.currentUser.uid}/online`).set(false); } catch (_) {}
-        }
+      GL.logout = function () {
+        const uid = GL.currentUser?.uid;
         GL.currentUser = null;
-        localStorage.removeItem(SESSION_KEY);
+        try { localStorage.removeItem(SESSION_KEY); } catch (_) {}
+        if (db && uid) {
+          try { db.ref(`users/${uid}/online`).set(false); } catch (_) {}
+        }
         GL.renderAuthScreen();
+        GL.notify("Đã đăng xuất tài khoản.");
       };
 
-      db.ref("users").on("value", (snap) => {
-        const remote = snap.val() || {};
-        GL.usersMap = { ...getLocalUsers(), ...remote };
-        Object.values(remote).forEach((u) => saveLocalUser(u));
-        if (GL.currentUser && GL.usersMap[GL.currentUser.uid]) {
-          GL.currentUser = GL.usersMap[GL.currentUser.uid];
-          if (GL.currentUser.banInfo?.active && (!GL.currentUser.banInfo.until || Date.now() < GL.currentUser.banInfo.until) && GL.currentUser.role !== "super_admin") {
-            renderBanScreen(GL.currentUser.banInfo);
-            return;
-          }
-        }
-        if (typeof GL.onUsersUpdated === "function") GL.onUsersUpdated();
-      });
+      if (db) {
+        try {
+          db.ref("users").on("value", (snap) => {
+            const remote = snap.val() || {};
+            GL.usersMap = { ...getLocalUsers(), ...remote };
+            Object.values(remote).forEach((u) => saveLocalUser(u));
+            if (GL.currentUser && GL.usersMap[GL.currentUser.uid]) {
+              GL.currentUser = GL.usersMap[GL.currentUser.uid];
+              if (GL.currentUser.banInfo?.active && (!GL.currentUser.banInfo.until || Date.now() < GL.currentUser.banInfo.until) && GL.currentUser.role !== "super_admin") {
+                renderBanScreen(GL.currentUser.banInfo);
+                return;
+              }
+            }
+            if (typeof GL.onUsersUpdated === "function") GL.onUsersUpdated();
+          });
 
-      db.ref("maintenance").on("value", (snap) => {
-        maintenanceState = snap.val() || { enabled: false, message: "" };
-        if (GL.currentUser && maintenanceState.enabled && GL.currentUser.role !== "super_admin") {
-          renderMaintenanceScreen(maintenanceState);
-        }
-      });
+          db.ref("maintenance").on("value", (snap) => {
+            maintenanceState = snap.val() || { enabled: false, message: "" };
+            if (GL.currentUser && maintenanceState.enabled && GL.currentUser.role !== "super_admin") {
+              renderMaintenanceScreen(maintenanceState);
+            }
+          });
+        } catch (_) {}
+      }
 
       window.addEventListener("DOMContentLoaded", async () => {
-        const sessionUid = localStorage.getItem(SESSION_KEY);
+        GL.usersMap = getLocalUsers();
+        let sessionUid = "";
+        try { sessionUid = localStorage.getItem(SESSION_KEY) || ""; } catch (_) {}
         if (sessionUid) {
           const users = await safeGetAllUsers();
           if (users[sessionUid]) return enterApp(users[sessionUid]);
@@ -526,15 +544,26 @@
       });
     })();
 
-    // === BẢNG TIN GL, STORY 24H, TÌM KIẾM & KẾT BẠN ===
+    // === BẢNG TIN GL (LƯU VĨNH VIỄN, ĐĂNG ẢNH/VIDEO, CHỈ CHỦ BÀI ĐƯỢC XÓA), STORY ẢNH/VIDEO, TÌM KIẾM & BẠN BÈ ===
     (function () {
       const REACTIONS = ["👍", "❤️", "😂", "😮", "😢", "😡"];
-      const DAY_MS = 24 * 60 * 60 * 1000;
-      let postsMap = {};
-      let storiesMap = {};
+      const POSTS_STORAGE_KEY = "gl_posts_permanent_v1";
+      const STORIES_STORAGE_KEY = "gl_stories_permanent_v1";
+
+      function loadStorageMap(key) {
+        try { return JSON.parse(localStorage.getItem(key) || "{}") || {}; } catch { return {}; }
+      }
+      function saveStorageMap(key, map) {
+        try { localStorage.setItem(key, JSON.stringify(map || {})); } catch (_) {}
+      }
+
+      let postsMap = loadStorageMap(POSTS_STORAGE_KEY);
+      let storiesMap = loadStorageMap(STORIES_STORAGE_KEY);
+      let draftPostMedia = null; // { kind: "image"|"video", dataUrl, name }
       let activeTag = "";
       let activeSearchQuery = "";
-      let searchHistory = JSON.parse(localStorage.getItem("gl_search_hist_v1") || "[]");
+      let searchHistory = [];
+      try { searchHistory = JSON.parse(localStorage.getItem("gl_search_hist_v1") || "[]"); } catch {}
 
       function formatRichText(text) {
         const safe = GL.escape(text || "");
@@ -548,15 +577,53 @@
         GL.switchTab("feed");
       };
 
-      db.ref("posts").on("value", (snap) => {
-        postsMap = snap.val() || {};
-        if (GL.activeTab === "feed") GL.renderFeedTab();
-      });
+      if (db) {
+        try {
+          db.ref("posts").on("value", (snap) => {
+            const remote = snap.val() || {};
+            postsMap = { ...postsMap, ...remote };
+            saveStorageMap(POSTS_STORAGE_KEY, postsMap);
+            if (GL.activeTab === "feed") GL.renderFeedTab();
+          });
+          db.ref("stories").on("value", (snap) => {
+            const remote = snap.val() || {};
+            storiesMap = { ...storiesMap, ...remote };
+            saveStorageMap(STORIES_STORAGE_KEY, storiesMap);
+            if (GL.activeTab === "feed") GL.renderFeedTab();
+          });
+        } catch (_) {}
+      }
 
-      db.ref("stories").on("value", (snap) => {
-        storiesMap = snap.val() || {};
-        if (GL.activeTab === "feed") GL.renderFeedTab();
-      });
+      GL.onPostMediaSelected = function (inputEl) {
+        const file = inputEl?.files?.[0];
+        if (!file) return;
+        if (file.size > 2500000) {
+          inputEl.value = "";
+          return GL.notify("Vui lòng chọn ảnh hoặc video dưới 2.5MB để lưu ổn định.");
+        }
+        const reader = new FileReader();
+        reader.onload = () => {
+          draftPostMedia = {
+            kind: file.type.startsWith("video/") ? "video" : "image",
+            dataUrl: reader.result,
+            name: file.name
+          };
+          const prev = document.getElementById("gl-post-media-preview");
+          if (prev) {
+            prev.classList.remove("hidden");
+            prev.innerHTML = draftPostMedia.kind === "video"
+              ? `<video src="${draftPostMedia.dataUrl}" controls style="max-height:170px;border-radius:10px;max-width:100%;"></video> <button type="button" onclick="GL.clearPostMedia()" style="color:#E41E3F;font-weight:700;margin-left:6px;">✕ Bỏ</button>`
+              : `<img src="${draftPostMedia.dataUrl}" style="max-height:170px;border-radius:10px;max-width:100%;" /> <button type="button" onclick="GL.clearPostMedia()" style="color:#E41E3F;font-weight:700;margin-left:6px;">✕ Bỏ</button>`;
+          }
+        };
+        reader.readAsDataURL(file);
+      };
+
+      GL.clearPostMedia = function () {
+        draftPostMedia = null;
+        const prev = document.getElementById("gl-post-media-preview");
+        if (prev) { prev.innerHTML = ""; prev.classList.add("hidden"); }
+      };
 
       GL.createPost = async function () {
         const me = GL.currentUser;
@@ -566,110 +633,194 @@
         const pctEl = document.getElementById("gl-post-progress-pct");
         if (!me || !input) return;
         const content = input.value.trim();
-        if (!content) return GL.notify("Nhập nội dung bài viết trước khi đăng.");
+        if (!content && !draftPostMedia) {
+          return GL.notify("Nhập nội dung hoặc chọn ảnh/video trước khi đăng.");
+        }
 
         bar?.classList.remove("hidden");
         for (let p = 0; p <= 100; p += 25) {
           if (fill) fill.style.width = p + "%";
           if (pctEl) pctEl.textContent = p + "%";
-          await new Promise((r) => setTimeout(r, 45));
+          await new Promise((r) => setTimeout(r, 40));
         }
 
+        const postId = "p_" + Date.now() + "_" + Math.random().toString(36).slice(2, 5);
         const tags = [...new Set((content.match(/#[\wÀ-ỹ_]+/g) || []).map((t) => t.slice(1)))];
         const postObj = {
+          id: postId,
           authorUid: me.uid,
           content,
+          media: draftPostMedia || null,
           tags,
           reactions: {},
           comments: {},
           createdAt: Date.now()
         };
-        const localId = "p_" + Date.now();
-        postsMap[localId] = postObj;
+
+        postsMap[postId] = postObj;
+        saveStorageMap(POSTS_STORAGE_KEY, postsMap);
         input.value = "";
+        GL.clearPostMedia();
         bar?.classList.add("hidden");
         GL.renderFeedTab();
-        GL.notify("Đã đăng bài lên Bảng tin GL.");
-        try { await db.ref("posts").push(postObj); } catch (_) {}
+        GL.notify("Đã đăng bài lên Bảng tin GL (lưu vĩnh viễn).");
+
+        if (db) {
+          try { await db.ref("posts/" + postId).set(postObj); } catch (_) {}
+        }
+      };
+
+      GL.deleteOwnPost = async function (postId) {
+        const me = GL.currentUser;
+        const post = postsMap[postId];
+        if (!me || !post) return;
+        if (post.authorUid !== me.uid) {
+          return GL.notify("Chỉ người đăng bài mới có thể xóa bài viết này.");
+        }
+        delete postsMap[postId];
+        saveStorageMap(POSTS_STORAGE_KEY, postsMap);
+        GL.renderFeedTab();
+        GL.notify("Đã xóa bài viết của bạn.");
+        if (db) {
+          try { await db.ref("posts/" + postId).remove(); } catch (_) {}
+        }
       };
 
       GL.toggleReaction = async function (postId, emoji) {
         const me = GL.currentUser;
-        if (!me) return;
-        const ref = db.ref(`posts/${postId}/reactions/${me.uid}`);
-        const snap = await ref.get();
-        if (snap.val() === emoji) await ref.remove();
-        else {
-          await ref.set(emoji);
-          const post = postsMap[postId];
-          if (post && post.authorUid !== me.uid) {
-            await db.ref(`notifications/${post.authorUid}`).push({
-              fromUid: me.uid, text: `đã thả ${emoji} bài viết của bạn.`, read: false, createdAt: Date.now()
-            });
-          }
+        const post = postsMap[postId];
+        if (!me || !post) return;
+        post.reactions = post.reactions || {};
+        if (post.reactions[me.uid] === emoji) {
+          delete post.reactions[me.uid];
+          if (db) { try { await db.ref(`posts/${postId}/reactions/${me.uid}`).remove(); } catch (_) {} }
+        } else {
+          post.reactions[me.uid] = emoji;
+          if (db) { try { await db.ref(`posts/${postId}/reactions/${me.uid}`).set(emoji); } catch (_) {} }
         }
+        saveStorageMap(POSTS_STORAGE_KEY, postsMap);
+        GL.renderFeedTab();
       };
 
       GL.addComment = async function (postId) {
         const me = GL.currentUser;
+        const post = postsMap[postId];
         const inp = document.getElementById("cmt-inp-" + postId);
-        if (!me || !inp) return;
+        if (!me || !post || !inp) return;
         const text = inp.value.trim();
         if (!text) return;
-        await db.ref(`posts/${postId}/comments`).push({
-          authorUid: me.uid, text, createdAt: Date.now()
-        });
+        const cid = "c_" + Date.now();
+        post.comments = post.comments || {};
+        post.comments[cid] = { authorUid: me.uid, text, createdAt: Date.now() };
+        saveStorageMap(POSTS_STORAGE_KEY, postsMap);
         inp.value = "";
-        const post = postsMap[postId];
-        if (post && post.authorUid !== me.uid) {
-          await db.ref(`notifications/${post.authorUid}`).push({
-            fromUid: me.uid, text: `đã bình luận: "${text.slice(0, 40)}"`, read: false, createdAt: Date.now()
-          });
-        }
+        GL.renderFeedTab();
+        if (db) { try { await db.ref(`posts/${postId}/comments/${cid}`).set(post.comments[cid]); } catch (_) {} }
       };
 
-      GL.createAnonymousStory = async function () {
+      GL.openCreateStoryModal = function () {
+        GL.openInfoSheet("Đăng Story (Hỗ trợ chữ, ảnh, video)", `
+          <div style="display:flex;flex-direction:column;gap:10px;">
+            <textarea id="st-text-inp" class="gl-input" rows="3" placeholder="Viết nội dung Story..." style="margin-bottom:0;"></textarea>
+            <div>
+              <div style="font-size:12px;font-weight:700;color:#65676B;margin-bottom:4px;">Chọn ảnh hoặc video cho Story:</div>
+              <input id="st-media-inp" type="file" accept="image/*,video/*" />
+            </div>
+            <button type="button" class="gl-btn-primary" style="width:100%;padding:11px;" onclick="GL.submitStory()">Đăng Story</button>
+          </div>
+        `);
+      };
+
+      GL.submitStory = function () {
         const me = GL.currentUser;
         if (!me) return;
-        const text = prompt("Nội dung Story ẩn danh 24h:");
-        if (!text || !text.trim()) return;
-        const stObj = {
-          ownerUid: me.uid,
-          anonymous: true,
-          text: text.trim(),
-          views: {},
-          hearts: {},
-          createdAt: Date.now(),
-          expiresAt: Date.now() + DAY_MS
+        const text = (document.getElementById("st-text-inp")?.value || "").trim();
+        const file = document.getElementById("st-media-inp")?.files?.[0] || null;
+        if (!text && !file) return GL.notify("Nhập chữ hoặc chọn ảnh/video cho Story.");
+        if (file && file.size > 2500000) return GL.notify("Chọn ảnh/video dưới 2.5MB.");
+
+        const finishSave = async (mediaObj) => {
+          const sid = "st_" + Date.now();
+          const stObj = {
+            id: sid,
+            ownerUid: me.uid,
+            text: text || (mediaObj?.kind === "video" ? "Story Video" : "Story Ảnh"),
+            media: mediaObj || null,
+            views: {},
+            hearts: {},
+            createdAt: Date.now()
+          };
+          storiesMap[sid] = stObj;
+          saveStorageMap(STORIES_STORAGE_KEY, storiesMap);
+          GL.closeInfoSheet();
+          GL.renderFeedTab();
+          GL.notify("Đã đăng Story!");
+          if (db) { try { await db.ref("stories/" + sid).set(stObj); } catch (_) {} }
         };
-        storiesMap["st_" + Date.now()] = stObj;
-        GL.renderFeedTab();
-        GL.notify("Đã đăng Story 24h ẩn danh.");
-        try { await db.ref("stories").push(stObj); } catch (_) {}
+
+        if (file) {
+          const reader = new FileReader();
+          reader.onload = () => finishSave({ kind: file.type.startsWith("video/") ? "video" : "image", dataUrl: reader.result });
+          reader.readAsDataURL(file);
+        } else {
+          finishSave(null);
+        }
       };
 
       GL.openStoryModal = async function (storyId) {
         const st = storiesMap[storyId];
         const me = GL.currentUser;
         if (!st || !me) return;
-        try { await db.ref(`stories/${storyId}/views/${me.uid}`).set(true); } catch (_) {}
-        const viewCount = Object.keys(st.views || {}).length + (st.views?.[me.uid] ? 0 : 1);
+        st.views = st.views || {};
+        st.views[me.uid] = true;
+        saveStorageMap(STORIES_STORAGE_KEY, storiesMap);
+        if (db) { try { await db.ref(`stories/${storyId}/views/${me.uid}`).set(true); } catch (_) {} }
+
+        const viewCount = Object.keys(st.views || {}).length;
         const heartCount = Object.keys(st.hearts || {}).length;
-        GL.openInfoSheet("Story 24h Ẩn danh", `
-          <div style="background:linear-gradient(135deg,#0866FF,#00B4DB);color:#FFF;border-radius:14px;padding:24px;min-height:150px;display:flex;align-items:center;justify-content:center;text-align:center;font-size:18px;font-weight:700;margin-bottom:14px;">
-            ${GL.escape(st.text)}
-          </div>
-          <div style="display:flex;align-items:center;justify-content:space-between;">
-            <span style="font-size:13px;color:#65676B;">👁 ${viewCount} lượt xem · ❤️ ${heartCount} tim</span>
-            <button class="gl-btn-primary" onclick="GL.heartStory('${storyId}')">❤️ Thả tim</button>
+        const owner = GL.usersMap[st.ownerUid] || { name: "Thành viên", verified: false };
+        const mediaHtml = st.media?.kind === "video"
+          ? `<video src="${st.media.dataUrl}" controls autoplay style="max-width:100%;max-height:240px;border-radius:12px;margin-bottom:10px;"></video>`
+          : st.media?.kind === "image"
+            ? `<img src="${st.media.dataUrl}" style="max-width:100%;max-height:240px;border-radius:12px;margin-bottom:10px;object-fit:cover;" />`
+            : "";
+
+        GL.openInfoSheet(`Story của ${owner.name}`, `
+          <div style="text-align:center;">
+            ${mediaHtml}
+            <div style="background:linear-gradient(135deg,#0866FF,#00B4DB);color:#FFF;border-radius:14px;padding:18px;font-size:17px;font-weight:700;margin-bottom:12px;">
+              ${GL.escape(st.text)}
+            </div>
+            <div style="display:flex;align-items:center;justify-content:space-between;">
+              <span style="font-size:13px;color:#65676B;">👁 ${viewCount} lượt xem · ❤️ ${heartCount} tim</span>
+              <div style="display:flex;gap:8px;">
+                ${st.ownerUid === me.uid ? `<button class="gl-btn-soft" style="color:#E41E3F;" onclick="GL.deleteStory('${storyId}')">Xóa</button>` : ""}
+                <button class="gl-btn-primary" onclick="GL.heartStory('${storyId}')">❤️ Thả tim</button>
+              </div>
+            </div>
           </div>
         `);
       };
 
+      GL.deleteStory = async function (storyId) {
+        const me = GL.currentUser;
+        if (!me || storiesMap[storyId]?.ownerUid !== me.uid) return;
+        delete storiesMap[storyId];
+        saveStorageMap(STORIES_STORAGE_KEY, storiesMap);
+        GL.closeInfoSheet();
+        GL.renderFeedTab();
+        GL.notify("Đã xóa Story.");
+        if (db) { try { await db.ref("stories/" + storyId).remove(); } catch (_) {} }
+      };
+
       GL.heartStory = async function (storyId) {
         const me = GL.currentUser;
-        if (!me) return;
-        try { await db.ref(`stories/${storyId}/hearts/${me.uid}`).set(true); } catch (_) {}
+        const st = storiesMap[storyId];
+        if (!me || !st) return;
+        st.hearts = st.hearts || {};
+        st.hearts[me.uid] = true;
+        saveStorageMap(STORIES_STORAGE_KEY, storiesMap);
+        if (db) { try { await db.ref(`stories/${storyId}/hearts/${me.uid}`).set(true); } catch (_) {} }
         GL.notify("Đã thả tim Story.");
         GL.openStoryModal(storyId);
       };
@@ -680,15 +831,6 @@
         const html = `
           <div>
             <input id="gl-search-inp" class="gl-input" type="text" value="${GL.escape(activeSearchQuery)}" placeholder="Tìm bạn bè theo tên hoặc số điện thoại..." oninput="GL._runSearchFilter(this.value)" />
-            ${searchHistory.length ? `
-              <div style="margin-bottom:10px;">
-                <div style="font-size:12px;font-weight:700;color:#65676B;margin-bottom:4px;">Mới đây</div>
-                <div style="display:flex;gap:6px;flex-wrap:wrap;">
-                  ${searchHistory.map((q) => `<button class="gl-btn-soft" style="font-size:12px;padding:5px 10px;" onclick="GL._applyHistSearch('${GL.escape(q)}')">${GL.escape(q)}</button>`).join("")}
-                </div>
-              </div>
-            ` : ""}
-            <div style="font-size:12px;font-weight:700;color:#65676B;margin-bottom:4px;">Những người bạn có thể biết</div>
             <div id="gl-search-results">
               ${list.map((u) => `
                 <div class="gl-user-row">
@@ -705,11 +847,6 @@
         GL.openInfoSheet("Tìm kiếm GL", html);
       };
 
-      GL._applyHistSearch = function (q) {
-        const inp = document.getElementById("gl-search-inp");
-        if (inp) { inp.value = q; GL._runSearchFilter(q); }
-      };
-
       GL._runSearchFilter = function (q) {
         activeSearchQuery = (q || "").trim();
         const me = GL.currentUser;
@@ -717,11 +854,6 @@
         const matches = Object.values(GL.usersMap || {}).filter((u) =>
           u && u.uid !== me?.uid && (!low || (u.name || "").toLowerCase().includes(low) || (u.phone || "").includes(low))
         );
-        if (activeSearchQuery && !searchHistory.includes(activeSearchQuery)) {
-          searchHistory.unshift(activeSearchQuery);
-          searchHistory = searchHistory.slice(0, 6);
-          localStorage.setItem("gl_search_hist_v1", JSON.stringify(searchHistory));
-        }
         const box = document.getElementById("gl-search-results");
         if (box) {
           box.innerHTML = matches.map((u) => `
@@ -739,55 +871,78 @@
       GL.sendFriendRequest = async function (targetUid) {
         const me = GL.currentUser;
         if (!me || targetUid === me.uid) return;
-        await db.ref(`users/${me.uid}/sentRequests/${targetUid}`).set(true);
-        await db.ref(`users/${targetUid}/friendRequests/${me.uid}`).set(true);
-        await db.ref(`notifications/${targetUid}`).push({
-          fromUid: me.uid, text: "đã gửi cho bạn lời mời kết bạn.", read: false, createdAt: Date.now()
-        });
+        me.sentRequests = me.sentRequests || {};
+        me.sentRequests[targetUid] = true;
         GL.notify("Đã gửi lời mời kết bạn.");
+        if (db) {
+          try {
+            await db.ref(`users/${me.uid}/sentRequests/${targetUid}`).set(true);
+            await db.ref(`users/${targetUid}/friendRequests/${me.uid}`).set(true);
+          } catch (_) {}
+        }
       };
 
       GL.acceptFriendRequest = async function (fromUid) {
         const me = GL.currentUser;
         if (!me) return;
-        await db.ref().update({
-          [`users/${me.uid}/friendRequests/${fromUid}`]: null,
-          [`users/${fromUid}/sentRequests/${me.uid}`]: null,
-          [`users/${me.uid}/friends/${fromUid}`]: true,
-          [`users/${fromUid}/friends/${me.uid}`]: true
-        });
-        await db.ref(`notifications/${fromUid}`).push({
-          fromUid: me.uid, text: "đã chấp nhận lời mời kết bạn của bạn.", read: false, createdAt: Date.now()
-        });
+        me.friends = me.friends || {};
+        me.friends[fromUid] = true;
+        if (me.friendRequests) delete me.friendRequests[fromUid];
+        GL.renderFriendsTab();
         GL.notify("Đã trở thành bạn bè.");
+        if (db) {
+          try {
+            await db.ref().update({
+              [`users/${me.uid}/friendRequests/${fromUid}`]: null,
+              [`users/${fromUid}/sentRequests/${me.uid}`]: null,
+              [`users/${me.uid}/friends/${fromUid}`]: true,
+              [`users/${fromUid}/friends/${me.uid}`]: true
+            });
+          } catch (_) {}
+        }
       };
 
       GL.declineFriendRequest = async function (fromUid) {
         const me = GL.currentUser;
         if (!me) return;
-        await db.ref().update({
-          [`users/${me.uid}/friendRequests/${fromUid}`]: null,
-          [`users/${fromUid}/sentRequests/${me.uid}`]: null
-        });
+        if (me.friendRequests) delete me.friendRequests[fromUid];
+        GL.renderFriendsTab();
         GL.notify("Đã từ chối lời mời kết bạn.");
+        if (db) {
+          try {
+            await db.ref().update({
+              [`users/${me.uid}/friendRequests/${fromUid}`]: null,
+              [`users/${fromUid}/sentRequests/${me.uid}`]: null
+            });
+          } catch (_) {}
+        }
       };
 
       GL.unfriendUser = async function (targetUid) {
         const me = GL.currentUser;
         if (!me) return;
-        await db.ref().update({
-          [`users/${me.uid}/friends/${targetUid}`]: null,
-          [`users/${targetUid}/friends/${me.uid}`]: null
-        });
+        if (me.friends) delete me.friends[targetUid];
+        GL.renderFriendsTab();
         GL.notify("Đã hủy kết bạn.");
+        if (db) {
+          try {
+            await db.ref().update({
+              [`users/${me.uid}/friends/${targetUid}`]: null,
+              [`users/${targetUid}/friends/${me.uid}`]: null
+            });
+          } catch (_) {}
+        }
       };
 
       GL.toggleBlockUser = async function (targetUid) {
         const me = GL.currentUser;
         if (!me) return;
-        const isBlocked = !!me.blocked?.[targetUid];
-        await db.ref(`users/${me.uid}/blocked/${targetUid}`).set(isBlocked ? null : true);
+        me.blocked = me.blocked || {};
+        const isBlocked = !!me.blocked[targetUid];
+        if (isBlocked) delete me.blocked[targetUid];
+        else me.blocked[targetUid] = true;
         GL.notify(isBlocked ? "Đã bỏ chặn tài khoản." : "Đã chặn tài khoản.");
+        if (db) { try { await db.ref(`users/${me.uid}/blocked/${targetUid}`).set(isBlocked ? null : true); } catch (_) {} }
       };
 
       GL.renderFeedTab = function () {
@@ -795,9 +950,8 @@
         const me = GL.currentUser;
         if (!container || GL.activeTab !== "feed" || !me) return;
 
-        const now = Date.now();
-        const activeStories = Object.entries(storiesMap)
-          .filter(([, s]) => s && (s.expiresAt || 0) > now)
+        const allStories = Object.entries(storiesMap)
+          .filter(([, s]) => s && s.id)
           .sort((a, b) => (b[1].createdAt || 0) - (a[1].createdAt || 0));
 
         const feedList = Object.entries(postsMap)
@@ -817,6 +971,14 @@
                 <input id="gl-post-input" type="text" placeholder="${GL.escape(me.name)} ơi, bạn đang nghĩ gì? (@tag, #hashtag)" style="flex:1;padding:10px 12px;border:1px solid #E4E6EB;border-radius:20px;font-size:14px;" />
                 <button class="gl-btn-primary" onclick="GL.createPost()">Đăng</button>
               </div>
+              <div style="display:flex;gap:8px;align-items:center;margin-top:8px;padding-top:8px;border-top:1px solid #F0F2F5;">
+                <label class="gl-btn-soft" style="font-size:12px;padding:6px 10px;cursor:pointer;">
+                  🖼 Ảnh / Video
+                  <input type="file" accept="image/*,video/*" style="display:none;" onchange="GL.onPostMediaSelected(this)" />
+                </label>
+                <span style="font-size:11px;color:#65676B;">Bài đăng lưu vĩnh viễn · Chỉ bạn mới xóa được bài của bạn</span>
+              </div>
+              <div id="gl-post-media-preview" class="hidden" style="margin-top:8px;"></div>
               <div id="gl-post-progress-wrap" class="hidden" style="margin-top:8px;">
                 <div style="display:flex;justify-content:space-between;font-size:11px;font-weight:700;color:#0866FF;margin-bottom:3px;">
                   <span>Đang tải bài viết lên GL...</span><span id="gl-post-progress-pct">0%</span>
@@ -829,40 +991,57 @@
             </div>
 
             <div class="gl-post-card">
-              <div class="gl-sec-head"><span class="gl-sec-title">Story 24h Ẩn danh</span></div>
+              <div class="gl-sec-head"><span class="gl-sec-title">Story (Chữ, Ảnh, Video)</span></div>
               <div class="gl-story-strip">
-                <button class="gl-story-card" style="background:#E7F3FF;color:#0866FF;justify-content:center;align-items:center;text-align:center;" onclick="GL.createAnonymousStory()">
+                <button class="gl-story-card" style="background:#E7F3FF;color:#0866FF;justify-content:center;align-items:center;text-align:center;" onclick="GL.openCreateStoryModal()">
                   <div style="font-size:26px;font-weight:900;">+</div>
-                  <div style="font-size:12px;font-weight:800;">Tạo Story ẩn danh</div>
+                  <div style="font-size:12px;font-weight:800;">Đăng Story</div>
                 </button>
-                ${activeStories.map(([sid, s]) => `
-                  <div class="gl-story-card" onclick="GL.openStoryModal('${sid}')">
-                    <span style="font-size:10px;font-weight:800;background:rgba(0,0,0,0.3);padding:2px 6px;border-radius:8px;align-self:flex-start;">Ẩn danh</span>
-                    <div style="font-size:12px;font-weight:700;line-height:1.3;">${GL.escape((s.text || "").slice(0, 48))}</div>
-                    <div style="font-size:10px;">👁 ${Object.keys(s.views || {}).length} · ❤️ ${Object.keys(s.hearts || {}).length}</div>
-                  </div>
-                `).join("")}
+                ${allStories.map(([sid, s]) => {
+                  const stOwner = GL.usersMap[s.ownerUid] || { name: "Thành viên" };
+                  const thumb = s.media?.kind === "image"
+                    ? `<img src="${s.media.dataUrl}" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:0.55;" />`
+                    : "";
+                  return `
+                    <div class="gl-story-card" onclick="GL.openStoryModal('${sid}')">
+                      ${thumb}
+                      <span style="position:relative;font-size:10px;font-weight:800;background:rgba(0,0,0,0.35);padding:2px 6px;border-radius:8px;align-self:flex-start;">${GL.escape((stOwner.name || "").slice(0, 14))}</span>
+                      <div style="position:relative;font-size:12px;font-weight:700;line-height:1.3;">${s.media?.kind === "video" ? "🎬 " : ""}${GL.escape((s.text || "").slice(0, 42))}</div>
+                      <div style="position:relative;font-size:10px;">👁 ${Object.keys(s.views || {}).length} · ❤️ ${Object.keys(s.hearts || {}).length}</div>
+                    </div>
+                  `;
+                }).join("")}
               </div>
             </div>
 
             ${feedList.map((p) => {
               const author = GL.usersMap[p.authorUid] || { name: "Thành viên", verified: false };
+              const isMine = p.authorUid === me.uid;
               const reacts = p.reactions || {};
               const reactCounts = {};
               Object.values(reacts).forEach((em) => { reactCounts[em] = (reactCounts[em] || 0) + 1; });
               const myReact = reacts[me.uid] || "";
               const cmts = Object.values(p.comments || {});
+              const mediaBlock = p.media?.kind === "video"
+                ? `<video src="${p.media.dataUrl}" controls style="width:100%;max-height:320px;border-radius:12px;margin-bottom:10px;background:#000;"></video>`
+                : p.media?.kind === "image"
+                  ? `<img src="${p.media.dataUrl}" style="width:100%;max-height:340px;border-radius:12px;margin-bottom:10px;object-fit:cover;" />`
+                  : "";
 
               return `
                 <div class="gl-post-card">
-                  <div style="display:flex;align-items:center;gap:10px;margin-bottom:8px;" onclick="GL.openUserProfileModal('${p.authorUid}')">
-                    <div class="gl-app-icon-sm">${GL.escape((author.name || "G").slice(0, 1).toUpperCase())}</div>
-                    <div>
-                      <div style="font-weight:700;font-size:14px;">${GL.renderNameWithTick(author.name, author.verified)}</div>
-                      <div style="font-size:11px;color:#65676B;">${new Date(p.createdAt || Date.now()).toLocaleString("vi-VN")}</div>
+                  <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
+                    <div style="display:flex;align-items:center;gap:10px;" onclick="GL.openUserProfileModal('${p.authorUid}')">
+                      <div class="gl-app-icon-sm">${GL.escape((author.name || "G").slice(0, 1).toUpperCase())}</div>
+                      <div>
+                        <div style="font-weight:700;font-size:14px;">${GL.renderNameWithTick(author.name, author.verified)}</div>
+                        <div style="font-size:11px;color:#65676B;">${new Date(p.createdAt || Date.now()).toLocaleString("vi-VN")}</div>
+                      </div>
                     </div>
+                    ${isMine ? `<button type="button" onclick="GL.deleteOwnPost('${p.id}')" style="color:#E41E3F;font-weight:700;font-size:12px;padding:4px 8px;background:#FFF0F3;border-radius:8px;">🗑 Xóa bài</button>` : ""}
                   </div>
-                  <div style="font-size:15px;line-height:1.45;margin-bottom:10px;">${formatRichText(p.content)}</div>
+                  ${p.content ? `<div style="font-size:15px;line-height:1.45;margin-bottom:10px;">${formatRichText(p.content)}</div>` : ""}
+                  ${mediaBlock}
                   <div style="font-size:12px;color:#65676B;padding-bottom:8px;border-bottom:1px solid #F0F2F5;">
                     ${Object.entries(reactCounts).map(([em, c]) => `${em} ${c}`).join("  ")}
                     <span style="float:right;">${cmts.length} bình luận</span>
@@ -890,139 +1069,62 @@
           </div>
         `;
       };
-    })();    // === ỨNG DỤNG NHẮN TIN GMEC ===
+    })();
+
+    // === ỨNG DỤNG NHẮN TIN GMEC ===
     (function () {
-      const THEMES = {
-        blue: { bg: "#F0F2F5", bubble: "#0866FF", label: "Xanh GL" },
-        rose: { bg: "#FFF0F3", bubble: "#E41E3F", label: "Hồng đỏ" },
-        emerald: { bg: "#ECFDF5", bubble: "#059669", label: "Ngọc bích" }
-      };
       const STICKERS = ["🔥", "❤️", "😂", "😎", "🎉", "🙏"];
+      const GMEC_STORAGE_KEY = "gl_gmec_msgs_v1";
+      let messagesByRoom = {};
+      try { messagesByRoom = JSON.parse(localStorage.getItem(GMEC_STORAGE_KEY) || "{}") || {}; } catch {}
+
       let currentChatId = null;
       let currentChatMeta = null;
-      let messagesMap = {};
-      let chatListenerRef = null;
-      let typingListenerRef = null;
       let isRecording = false;
       let mediaRecorder = null;
       let audioChunks = [];
+
+      function saveGmecStore() {
+        try { localStorage.setItem(GMEC_STORAGE_KEY, JSON.stringify(messagesByRoom)); } catch (_) {}
+      }
 
       function dmChatId(uidA, uidB) {
         return "dm_" + [uidA, uidB].sort().join("_");
       }
 
-      GL.openChatWith = async function (targetUid) {
+      GL.openChatWith = function (targetUid) {
         const me = GL.currentUser;
         const target = GL.usersMap[targetUid];
         if (!me || !target) return;
         const cid = dmChatId(me.uid, targetUid);
-        try {
-          await db.ref(`gmec_rooms/${cid}`).update({
-            id: cid, type: "dm", members: { [me.uid]: true, [targetUid]: true }, updatedAt: Date.now()
-          });
-        } catch (_) {}
         currentChatId = cid;
         currentChatMeta = { id: cid, type: "dm", title: target.name, verified: !!target.verified, peerUid: targetUid };
         GL.switchTab("gmec");
       };
 
-      GL.openCreateGroupModal = function () {
-        const me = GL.currentUser;
-        if (!me) return;
-        const others = Object.values(GL.usersMap || {}).filter((u) => u && u.uid !== me.uid && !me.blocked?.[u.uid]);
-        GL.openInfoSheet("Tạo nhóm chat Gmec", `
-          <div>
-            <input id="gmec-grp-name" class="gl-input" type="text" placeholder="Tên nhóm chat..." />
-            <div style="font-size:12px;font-weight:700;color:#65676B;margin-bottom:6px;">Chọn thành viên:</div>
-            ${others.map((u) => `
-              <label style="display:flex;align-items:center;gap:8px;padding:6px 0;font-size:14px;">
-                <input type="checkbox" class="gmec-grp-chk" value="${u.uid}" />
-                <span>${GL.renderNameWithTick(u.name, u.verified)}</span>
-              </label>
-            `).join("") || `<div style="color:#65676B;font-size:13px;">Chưa có thành viên khác.</div>`}
-            <button class="gl-btn-primary" style="width:100%;margin-top:10px;" onclick="GL.createGmecGroup()">Tạo nhóm</button>
-          </div>
-        `);
-      };
-
-      GL.createGmecGroup = async function () {
-        const me = GL.currentUser;
-        const name = (document.getElementById("gmec-grp-name")?.value || "").trim();
-        const checked = [...document.querySelectorAll(".gmec-grp-chk:checked")].map((x) => x.value);
-        if (!name || !checked.length) return GL.notify("Nhập tên nhóm và chọn ít nhất 1 thành viên.");
-        const cid = "grp_" + Date.now();
-        const members = { [me.uid]: true };
-        checked.forEach((uid) => { members[uid] = true; });
-        try {
-          await db.ref(`gmec_rooms/${cid}`).set({
-            id: cid, type: "group", name, members, createdBy: me.uid, theme: "blue", updatedAt: Date.now()
-          });
-        } catch (_) {}
-        GL.closeInfoSheet();
-        currentChatId = cid;
-        currentChatMeta = { id: cid, type: "group", title: name, verified: false };
+      GL._closeGmecRoom = function () {
+        currentChatId = null;
         GL.renderGmecTab();
-      };
-
-      function attachRoomListeners(cid) {
-        if (chatListenerRef) chatListenerRef.off();
-        if (typingListenerRef) typingListenerRef.off();
-        messagesMap = {};
-        chatListenerRef = db.ref(`gmec_messages/${cid}`);
-        chatListenerRef.on("value", (snap) => {
-          messagesMap = snap.val() || {};
-          markIncomingRead(cid);
-          if (GL.activeTab === "gmec" && currentChatId === cid) GL.renderGmecTab();
-        });
-
-        typingListenerRef = db.ref(`gmec_typing/${cid}`);
-        typingListenerRef.on("value", (snap) => {
-          const typ = snap.val() || {};
-          const me = GL.currentUser;
-          const activeTypers = Object.entries(typ)
-            .filter(([uid, v]) => uid !== me?.uid && v && Date.now() - v < 4000)
-            .map(([uid]) => GL.usersMap[uid]?.name || "Ai đó");
-          const el = document.getElementById("gmec-typing-indicator");
-          if (el) el.textContent = activeTypers.length ? `${activeTypers.join(", ")} đang soạn tin...` : "";
-        });
-      }
-
-      async function markIncomingRead(cid) {
-        const me = GL.currentUser;
-        if (!me) return;
-        const updates = {};
-        Object.entries(messagesMap).forEach(([mid, m]) => {
-          if (m && m.senderUid !== me.uid && !m.seenBy?.[me.uid]) {
-            updates[`gmec_messages/${cid}/${mid}/seenBy/${me.uid}`] = Date.now();
-          }
-        });
-        if (Object.keys(updates).length) {
-          try { await db.ref().update(updates); } catch (_) {}
-        }
-      }
-
-      GL.notifyTyping = function () {
-        const me = GL.currentUser;
-        if (!me || !currentChatId) return;
-        try { db.ref(`gmec_typing/${currentChatId}/${me.uid}`).set(Date.now()); } catch (_) {}
       };
 
       async function pushMessage(payload) {
         const me = GL.currentUser;
         if (!me || !currentChatId) return;
+        const mid = "m_" + Date.now() + "_" + Math.random().toString(36).slice(2, 5);
         const msgObj = {
+          id: mid,
           senderUid: me.uid,
           seenBy: { [me.uid]: Date.now() },
           createdAt: Date.now(),
           ...payload
         };
-        messagesMap["m_" + Date.now()] = msgObj;
+        messagesByRoom[currentChatId] = messagesByRoom[currentChatId] || {};
+        messagesByRoom[currentChatId][mid] = msgObj;
+        saveGmecStore();
         GL.renderGmecTab();
-        try {
-          await db.ref(`gmec_messages/${currentChatId}`).push(msgObj);
-          await db.ref(`gmec_rooms/${currentChatId}/updatedAt`).set(Date.now());
-          await db.ref(`gmec_typing/${currentChatId}/${me.uid}`).remove();
-        } catch (_) {}
+        if (db) {
+          try { await db.ref(`gmec_messages/${currentChatId}/${mid}`).set(msgObj); } catch (_) {}
+        }
       }
 
       GL.sendGmecText = async function () {
@@ -1044,8 +1146,7 @@
           async (pos) => {
             const lat = pos.coords.latitude.toFixed(6);
             const lng = pos.coords.longitude.toFixed(6);
-            const url = `https://www.google.com/maps?q=${lat},${lng}`;
-            await pushMessage({ kind: "location", lat, lng, url, text: `Vị trí GPS (${lat}, ${lng})` });
+            await pushMessage({ kind: "location", url: `https://www.google.com/maps?q=${lat},${lng}`, text: `Vị trí GPS (${lat}, ${lng})` });
           },
           () => GL.notify("Không thể lấy vị trí GPS. Hãy cấp quyền vị trí.")
         );
@@ -1054,14 +1155,13 @@
       GL.handleGmecMediaFile = function (inputEl) {
         const file = inputEl?.files?.[0];
         if (!file) return;
-        if (file.size > 1500000) {
+        if (file.size > 2000000) {
           inputEl.value = "";
-          return GL.notify("Vui lòng chọn file ảnh/video dưới 1.5MB.");
+          return GL.notify("Vui lòng chọn file ảnh/video dưới 2MB.");
         }
         const reader = new FileReader();
         reader.onload = async () => {
-          const kind = file.type.startsWith("video/") ? "video" : "image";
-          await pushMessage({ kind, dataUrl: reader.result, text: file.name });
+          await pushMessage({ kind: file.type.startsWith("video/") ? "video" : "image", dataUrl: reader.result, text: file.name });
           inputEl.value = "";
         };
         reader.readAsDataURL(file);
@@ -1096,54 +1196,6 @@
         }
       };
 
-      GL.openChatSettingsModal = function () {
-        if (!currentChatId) return;
-        GL.openInfoSheet("Tùy chỉnh đoạn chat Gmec", `
-          <div style="display:flex;flex-direction:column;gap:12px;">
-            <div style="font-weight:700;font-size:13px;">Đổi chủ đề bong bóng chat</div>
-            <div style="display:flex;gap:8px;">
-              ${Object.entries(THEMES).map(([k, th]) => `
-                <button class="gl-btn-soft" style="flex:1;border:2px solid ${th.bubble};" onclick="GL.setChatTheme('${k}')">${th.label}</button>
-              `).join("")}
-            </div>
-            <div style="font-weight:700;font-size:13px;">Chọn ảnh từ thư viện làm nền chat</div>
-            <input type="file" accept="image/*" onchange="GL.setChatWallpaper(this)" />
-            <button class="gl-btn-soft" onclick="GL.clearChatWallpaper()">Xóa ảnh nền chat</button>
-          </div>
-        `);
-      };
-
-      GL.setChatTheme = async function (themeKey) {
-        if (!currentChatId) return;
-        try { await db.ref(`gmec_rooms/${currentChatId}/theme`).set(themeKey); } catch (_) {}
-        GL.notify("Đã đổi chủ đề đoạn chat.");
-      };
-
-      GL.setChatWallpaper = function (inputEl) {
-        const file = inputEl?.files?.[0];
-        if (!file || !currentChatId) return;
-        if (file.size > 1500000) return GL.notify("Chọn ảnh nền dưới 1.5MB.");
-        const reader = new FileReader();
-        reader.onload = async () => {
-          try { await db.ref(`gmec_rooms/${currentChatId}/wallpaper`).set(reader.result); } catch (_) {}
-          GL.notify("Đã cập nhật ảnh nền chat.");
-          GL.renderGmecTab();
-        };
-        reader.readAsDataURL(file);
-      };
-
-      GL.clearChatWallpaper = async function () {
-        if (!currentChatId) return;
-        try { await db.ref(`gmec_rooms/${currentChatId}/wallpaper`).remove(); } catch (_) {}
-        GL.notify("Đã xóa ảnh nền chat.");
-        GL.renderGmecTab();
-      };
-
-      GL._closeGmecRoom = function () {
-        currentChatId = null;
-        GL.renderGmecTab();
-      };
-
       GL.renderGmecTab = function () {
         const container = document.getElementById("gl-view-container");
         const me = GL.currentUser;
@@ -1154,11 +1206,7 @@
         if (!currentChatId) {
           container.innerHTML = `
             <div style="background:#FFF;min-height:calc(100dvh - 114px);padding:14px;">
-              <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;">
-                <span style="font-weight:900;font-size:20px;color:#0866FF;">Gmec</span>
-                <button class="gl-btn-primary" style="font-size:12px;padding:7px 12px;" onclick="GL.openCreateGroupModal()">+ Tạo nhóm</button>
-              </div>
-              <div style="font-size:12px;font-weight:700;color:#65676B;margin-bottom:8px;">Nhắn tin 1-1</div>
+              <div style="font-weight:900;font-size:20px;color:#0866FF;margin-bottom:12px;">Gmec</div>
               ${contacts.map((u) => `
                 <div class="gl-user-row" onclick="GL.openChatWith('${u.uid}')">
                   <div class="gl-user-left">
@@ -1176,24 +1224,17 @@
           return;
         }
 
-        attachRoomListeners(currentChatId);
-        const msgs = Object.values(messagesMap).sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
-
+        const msgs = Object.values(messagesByRoom[currentChatId] || {}).sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
         container.innerHTML = `
           <div style="display:flex;flex-direction:column;height:calc(100dvh - 114px);background:#FFF;">
-            <div style="display:flex;align-items:center;justify-content:space-between;padding:10px 12px;border-bottom:1px solid #E4E6EB;">
-              <div style="display:flex;align-items:center;gap:8px;">
-                <button onclick="GL._closeGmecRoom()" style="font-size:18px;font-weight:700;">←</button>
-                <div style="font-weight:800;">${GL.renderNameWithTick(currentChatMeta?.title || "Gmec", currentChatMeta?.verified)}</div>
-              </div>
-              <button class="gl-btn-soft" style="font-size:12px;padding:6px 10px;" onclick="GL.openChatSettingsModal()">🎨 Nền &amp; Chủ đề</button>
+            <div style="display:flex;align-items:center;gap:8px;padding:10px 12px;border-bottom:1px solid #E4E6EB;">
+              <button onclick="GL._closeGmecRoom()" style="font-size:18px;font-weight:700;">←</button>
+              <div style="font-weight:800;">${GL.renderNameWithTick(currentChatMeta?.title || "Gmec", currentChatMeta?.verified)}</div>
             </div>
 
             <div style="flex:1;overflow-y:auto;padding:12px;display:flex;flex-direction:column;gap:8px;background:#F0F2F5;">
               ${msgs.map((m) => {
                 const mine = m.senderUid === me.uid;
-                const sender = GL.usersMap[m.senderUid] || { name: "Thành viên" };
-                const seenCount = Object.keys(m.seenBy || {}).filter((uid) => uid !== m.senderUid).length;
                 let inner = `<span>${GL.escape(m.text || "")}</span>`;
                 if (m.kind === "image") inner = `<img src="${m.dataUrl}" style="max-width:210px;border-radius:10px;display:block;" />`;
                 else if (m.kind === "video") inner = `<video src="${m.dataUrl}" controls style="max-width:220px;border-radius:10px;display:block;"></video>`;
@@ -1203,17 +1244,14 @@
 
                 return `
                   <div style="align-self:${mine ? "flex-end" : "flex-start"};max-width:78%;">
-                    ${!mine ? `<div style="font-size:11px;color:#65676B;margin-bottom:2px;">${GL.escape(sender.name)}</div>` : ""}
                     <div style="background:${mine ? "#0866FF" : "#FFF"};color:${mine ? "#FFF" : "#050505"};padding:9px 12px;border-radius:14px;font-size:14px;box-shadow:0 1px 2px rgba(0,0,0,0.05);">
                       ${inner}
                     </div>
-                    ${mine && seenCount > 0 ? `<div style="font-size:10px;color:#65676B;text-align:right;margin-top:2px;">Đã đọc</div>` : ""}
                   </div>
                 `;
               }).join("")}
             </div>
 
-            <div id="gmec-typing-indicator" style="font-size:11px;color:#65676B;padding:2px 12px;min-height:16px;"></div>
             <div style="display:flex;gap:6px;padding:4px 10px;overflow-x:auto;border-top:1px solid #F0F2F5;">
               ${STICKERS.map((s) => `<button onclick="GL.sendGmecSticker('${s}')" style="font-size:18px;">${s}</button>`).join("")}
               <button class="gl-btn-soft" style="font-size:11px;padding:4px 8px;" onclick="GL.sendGmecLocation()">📍 GPS</button>
@@ -1221,7 +1259,7 @@
               <label class="gl-btn-soft" style="font-size:11px;padding:4px 8px;cursor:pointer;">🖼 Ảnh/Video<input type="file" accept="image/*,video/*" style="display:none;" onchange="GL.handleGmecMediaFile(this)" /></label>
             </div>
             <div style="display:flex;gap:8px;padding:8px 10px;border-top:1px solid #E4E6EB;">
-              <input id="gmec-msg-inp" type="text" placeholder="Nhắn tin Gmec..." oninput="GL.notifyTyping()" style="flex:1;padding:9px 12px;border:1px solid #CCD0D5;border-radius:20px;font-size:14px;" />
+              <input id="gmec-msg-inp" type="text" placeholder="Nhắn tin Gmec..." style="flex:1;padding:9px 12px;border:1px solid #CCD0D5;border-radius:20px;font-size:14px;" />
               <button class="gl-btn-primary" onclick="GL.sendGmecText()">Gửi</button>
             </div>
           </div>
@@ -1229,11 +1267,9 @@
       };
     })();
 
-    // === BẠN BÈ, THÔNG BÁO, CÁ NHÂN, QUẢN TRỊ ẨN & ĐIỀU HƯỚNG ===
+    // === BẠN BÈ, THÔNG BÁO, CÁ NHÂN, QUẢN TRỊ & ĐIỀU HƯỚNG ===
     (function () {
       const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
-      let notisMap = {};
-      let firstNotiLoad = true;
       let adminSubTab = "users";
 
       GL.openInfoSheet = function (title, bodyHtml) {
@@ -1265,8 +1301,6 @@
         if (!u || !me) return;
         const isFriend = !!me.friends?.[targetUid];
         const isBlocked = !!me.blocked?.[targetUid];
-        const friendCount = Object.keys(u.friends || {}).length;
-
         GL.openInfoSheet("Trang cá nhân", `
           <div style="display:flex;flex-direction:column;gap:10px;">
             <div style="display:flex;align-items:center;gap:12px;">
@@ -1278,7 +1312,6 @@
             </div>
             ${u.bio ? `<div style="font-size:14px;background:#F0F2F5;padding:10px;border-radius:10px;">${GL.escape(u.bio)}</div>` : ""}
             ${!u.hideCity && u.city ? `<div style="font-size:13px;color:#65676B;">📍 Sống tại: <b>${GL.escape(u.city)}</b></div>` : ""}
-            ${!u.hideFriends ? `<div style="font-size:13px;color:#65676B;">👥 Bạn bè: <b>${friendCount}</b></div>` : `<div style="font-size:13px;color:#65676B;">🔒 Danh sách bạn bè đang ẩn</div>`}
             ${targetUid !== me.uid ? `
               <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:4px;">
                 ${!isBlocked ? `<button class="gl-btn-primary" onclick="GL.closeInfoSheet();GL.openChatWith('${targetUid}')">⚡ Nhắn Gmec</button>` : ""}
@@ -1288,48 +1321,6 @@
             ` : ""}
           </div>
         `);
-      };
-
-      function attachNotificationListener(uid) {
-        if (!uid) return;
-        db.ref("notifications/" + uid).off();
-        db.ref("notifications/" + uid).on("child_added", (snap) => {
-          const n = snap.val();
-          if (!n) return;
-          notisMap[snap.key] = { id: snap.key, ...n };
-          const from = GL.usersMap[n.fromUid] || { name: "Ai đó" };
-          if (!firstNotiLoad && !n.read) GL.notify(`${from.name} ${n.text || ""}`);
-          updateBadges();
-          if (GL.activeTab === "noti") GL.renderNotiTab();
-        });
-        db.ref("notifications/" + uid).on("child_changed", (snap) => {
-          if (snap.val()) {
-            notisMap[snap.key] = { id: snap.key, ...snap.val() };
-            updateBadges();
-            if (GL.activeTab === "noti") GL.renderNotiTab();
-          }
-        });
-        db.ref("notifications/" + uid).once("value", () => { firstNotiLoad = false; });
-      }
-
-      function updateBadges() {
-        const me = GL.currentUser;
-        if (!me) return;
-        const reqCount = Object.keys(me.friendRequests || {}).length;
-        const fBadge = document.getElementById("badge-friends");
-        if (fBadge) { fBadge.textContent = reqCount; fBadge.classList.toggle("hidden", reqCount <= 0); }
-
-        const unread = Object.values(notisMap).filter((n) => !n.read).length;
-        const nBadge = document.getElementById("badge-noti");
-        if (nBadge) { nBadge.textContent = unread; nBadge.classList.toggle("hidden", unread <= 0); }
-      }
-
-      GL.markAllNotisRead = async function () {
-        const me = GL.currentUser;
-        if (!me) return;
-        const updates = {};
-        Object.keys(notisMap).forEach((nid) => { if (!notisMap[nid].read) updates[`notifications/${me.uid}/${nid}/read`] = true; });
-        if (Object.keys(updates).length) await db.ref().update(updates);
       };
 
       GL.renderFriendsTab = function () {
@@ -1377,20 +1368,10 @@
       GL.renderNotiTab = function () {
         const container = document.getElementById("gl-view-container");
         if (!container || GL.activeTab !== "noti") return;
-        const list = Object.values(notisMap).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
         container.innerHTML = `
           <div style="background:#FFF;min-height:calc(100dvh - 114px);padding:14px;">
-            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;">
-              <span style="font-weight:900;font-size:20px;">Thông báo</span>
-              <button class="gl-link-btn" onclick="GL.markAllNotisRead()">Đánh dấu đã đọc</button>
-            </div>
-            ${list.map((n) => {
-              const from = GL.usersMap[n.fromUid] || { name: "Hệ thống GL", verified: false };
-              return `<div style="padding:10px;border-radius:12px;margin-bottom:6px;background:${n.read ? "#FFF" : "#E7F3FF"};font-size:14px;">
-                <b>${GL.renderNameWithTick(from.name, from.verified)}</b> ${GL.escape(n.text || "")}
-                <div style="font-size:11px;color:#65676B;margin-top:2px;">${new Date(n.createdAt || Date.now()).toLocaleString("vi-VN")}</div>
-              </div>`;
-            }).join("") || `<div style="text-align:center;padding:30px;color:#65676B;">Chưa có thông báo nào.</div>`}
+            <div style="font-weight:900;font-size:20px;margin-bottom:12px;">Thông báo</div>
+            <div style="text-align:center;padding:30px;color:#65676B;">Chưa có thông báo mới.</div>
           </div>
         `;
       };
@@ -1401,9 +1382,7 @@
         const newName = (document.getElementById("pf-name")?.value || "").trim();
         const bio = (document.getElementById("pf-bio")?.value || "").trim();
         const city = (document.getElementById("pf-city")?.value || "").trim();
-        const hideCity = !!document.getElementById("pf-hide-city")?.checked;
-        const hideFriends = !!document.getElementById("pf-hide-friends")?.checked;
-        const updates = { bio, city, hideCity, hideFriends };
+        const updates = { bio, city };
         if (newName && newName !== me.name) {
           const elapsed = Date.now() - (me.lastNameChange || 0);
           if (me.role !== "super_admin" && me.lastNameChange && elapsed < SEVEN_DAYS_MS) {
@@ -1414,8 +1393,13 @@
         }
         Object.assign(GL.currentUser, updates);
         GL.usersMap[me.uid] = GL.currentUser;
-        try { await db.ref("users/" + me.uid).update(updates); } catch (_) {}
-        GL.notify("Đã lưu thông tin và quyền riêng tư.");
+        try {
+          const all = JSON.parse(localStorage.getItem("gl_local_users_backup_v1") || "{}") || {};
+          all[me.uid] = GL.currentUser;
+          localStorage.setItem("gl_local_users_backup_v1", JSON.stringify(all));
+        } catch (_) {}
+        if (db) { try { await db.ref("users/" + me.uid).update(updates); } catch (_) {} }
+        GL.notify("Đã lưu thông tin cá nhân.");
         GL.renderProfileTab();
       };
 
@@ -1428,119 +1412,59 @@
         if (await GL.sha256(oldPass) !== me.passHash) return GL.notify("Mật khẩu cũ không đúng.");
         const newHash = await GL.sha256(newPass);
         GL.currentUser.passHash = newHash;
-        try { await db.ref("users/" + me.uid + "/passHash").set(newHash); } catch (_) {}
+        if (db) { try { await db.ref("users/" + me.uid + "/passHash").set(newHash); } catch (_) {} }
         document.getElementById("pf-old-pass").value = "";
         document.getElementById("pf-new-pass").value = "";
         GL.notify("Đã đổi mật khẩu thành công.");
-      };
-
-      GL.requestBlueTick = async function () {
-        const me = GL.currentUser;
-        if (!me || me.verified) return;
-        const reason = (document.getElementById("pf-tick-reason")?.value || "").trim();
-        if (!reason) return GL.notify("Nhập lý do xin cấp Tick xanh.");
-        try { await db.ref("tick_requests/" + me.uid).set({ uid: me.uid, reason, status: "pending", createdAt: Date.now() }); } catch (_) {}
-        document.getElementById("pf-tick-reason").value = "";
-        GL.notify("Đã gửi yêu cầu cấp Tick xanh tới Admin.");
       };
 
       GL.openAdminPanel = function () {
         if (GL.currentUser?.role !== "super_admin") return;
         const usersList = Object.values(GL.usersMap || {});
         GL.openInfoSheet("Bảng Quản Trị Tối Cao", `
-          <div style="display:flex;gap:6px;margin-bottom:12px;flex-wrap:wrap;">
+          <div style="display:flex;gap:6px;margin-bottom:12px;">
             <button class="${adminSubTab === "users" ? "gl-btn-primary" : "gl-btn-soft"}" style="font-size:12px;padding:6px 10px;" onclick="GL._setAdminSub('users')">Thành viên (${usersList.length})</button>
-            <button class="${adminSubTab === "ticks" ? "gl-btn-primary" : "gl-btn-soft"}" style="font-size:12px;padding:6px 10px;" onclick="GL._setAdminSub('ticks')">Duyệt Tick xanh</button>
-            <button class="${adminSubTab === "gmec" ? "gl-btn-primary" : "gl-btn-soft"}" style="font-size:12px;padding:6px 10px;" onclick="GL._setAdminSub('gmec')">Tin nhắn Gmec</button>
             <button class="${adminSubTab === "server" ? "gl-btn-primary" : "gl-btn-soft"}" style="font-size:12px;padding:6px 10px;" onclick="GL._setAdminSub('server')">Bảo trì Server</button>
           </div>
-          <div id="gl-admin-sub-body">Đang tải...</div>
+          <div id="gl-admin-sub-body"></div>
         `);
-        loadAdminSubTab();
-      };
-
-      GL._setAdminSub = function (t) { adminSubTab = t; GL.openAdminPanel(); };
-
-      async function loadAdminSubTab() {
         const box = document.getElementById("gl-admin-sub-body");
         if (!box) return;
-        const usersList = Object.values(GL.usersMap || {});
-
         if (adminSubTab === "users") {
-          box.innerHTML = usersList.map((u) => {
-            const isBanned = !!(u.banInfo?.active && (!u.banInfo.until || Date.now() < u.banInfo.until));
-            return `<div style="border:1px solid #E4E6EB;border-radius:10px;padding:10px;margin-bottom:8px;">
-              <div style="display:flex;justify-content:space-between;">
-                <b>${GL.renderNameWithTick(u.name, u.verified)}</b>
-                <span style="font-size:12px;color:${u.online ? "#31A24C" : "#65676B"};">${u.online ? "● Online" : "○ Offline"}</span>
+          box.innerHTML = usersList.map((u) => `
+            <div style="border:1px solid #E4E6EB;border-radius:10px;padding:10px;margin-bottom:8px;">
+              <b>${GL.renderNameWithTick(u.name, u.verified)}</b> · SĐT: ${GL.escape(u.phone || "")}
+              <div style="margin-top:6px;">
+                <button class="gl-btn-soft" style="font-size:11px;padding:5px 8px;" onclick="GL.adminToggleTick('${u.uid}',${!u.verified})">${u.verified ? "Gỡ Tick xanh" : "Cấp Tick xanh"}</button>
               </div>
-              <div style="font-size:12px;color:#65676B;margin:3px 0;">SĐT: ${GL.escape(u.phone || "")} · ${isBanned ? "Đang bị Ban" : "Bình thường"}</div>
-              <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px;">
-                <button class="gl-btn-soft" style="font-size:11px;padding:5px 8px;" onclick="GL.adminToggleTick('${u.uid}',${!u.verified})">${u.verified ? "Gỡ Tick" : "Cấp Tick"}</button>
-                ${u.role !== "super_admin" ? (!isBanned ? `
-                  <button class="gl-btn-soft" style="font-size:11px;padding:5px 8px;color:#E41E3F;" onclick="GL.adminBanUser('${u.uid}',1)">Ban 1d</button>
-                  <button class="gl-btn-soft" style="font-size:11px;padding:5px 8px;color:#E41E3F;" onclick="GL.adminBanUser('${u.uid}',30)">Ban 30d</button>
-                  <button class="gl-btn-soft" style="font-size:11px;padding:5px 8px;color:#E41E3F;" onclick="GL.adminBanUser('${u.uid}',0)">Ban vĩnh viễn</button>
-                ` : `<button class="gl-btn-primary" style="font-size:11px;padding:5px 8px;" onclick="GL.adminUnbanUser('${u.uid}')">Gỡ Ban</button>`) : ""}
-              </div>
-            </div>`;
-          }).join("");
-        } else if (adminSubTab === "ticks") {
-          const snap = await db.ref("tick_requests").get();
-          const reqs = Object.values(snap.val() || {});
-          box.innerHTML = reqs.map((r) => {
-            const u = GL.usersMap[r.uid] || { name: r.uid };
-            return `<div style="border:1px solid #E4E6EB;border-radius:10px;padding:10px;margin-bottom:8px;">
-              <b>${GL.escape(u.name)}</b> (${GL.escape(r.status || "pending")})
-              <div style="font-size:13px;margin:4px 0;">Lý do: ${GL.escape(r.reason)}</div>
-              <button class="gl-btn-primary" style="font-size:11px;padding:5px 9px;" onclick="GL.adminApproveTick('${r.uid}')">Duyệt Tick xanh</button>
-            </div>`;
-          }).join("") || `<div style="color:#65676B;font-size:13px;">Chưa có yêu cầu Tick xanh.</div>`;
-        } else if (adminSubTab === "gmec") {
-          const snap = await db.ref("gmec_messages").limitToLast(25).get();
-          const allChats = snap.val() || {};
-          let html = "";
-          Object.entries(allChats).forEach(([cid, msgs]) => {
-            Object.values(msgs || {}).forEach((m) => {
-              const s = GL.usersMap[m.senderUid]?.name || m.senderUid;
-              html += `<div style="padding:6px 0;border-bottom:1px solid #F0F2F5;font-size:12px;"><b>[${GL.escape(cid)}] ${GL.escape(s)}:</b> ${GL.escape(m.text || "[Media/Vị trí/Voice]")}</div>`;
-            });
-          });
-          box.innerHTML = html || `<div style="color:#65676B;font-size:13px;">Chưa có tin nhắn Gmec.</div>`;
-        } else if (adminSubTab === "server") {
-          const mSnap = await db.ref("maintenance").get();
-          const m = mSnap.val() || { enabled: false, message: "" };
+            </div>
+          `).join("");
+        } else {
           box.innerHTML = `
-            <div style="font-weight:700;margin-bottom:8px;">Trạng thái: <span style="color:${m.enabled ? "#E41E3F" : "#31A24C"};">${m.enabled ? "ĐANG BẢO TRÌ" : "HOẠT ĐỘNG"}</span></div>
-            <input id="adm-maint-msg" class="gl-input" type="text" value="${GL.escape(m.message || "Hệ thống GL & Gmec đang bảo trì.")}" />
             <div style="display:flex;gap:8px;">
               <button class="gl-btn-primary" style="background:#E41E3F;" onclick="GL.adminSetMaintenance(true)">Bật Bảo trì</button>
               <button class="gl-btn-primary" style="background:#31A24C;" onclick="GL.adminSetMaintenance(false)">Tắt Bảo trì</button>
             </div>
           `;
         }
-      }
-
-      GL.adminToggleTick = async function (uid, val) { await db.ref(`users/${uid}/verified`).set(!!val); GL.notify("Đã cập nhật Tick xanh."); loadAdminSubTab(); };
-      GL.adminApproveTick = async function (uid) { await db.ref(`users/${uid}/verified`).set(true); await db.ref(`tick_requests/${uid}/status`).set("approved"); GL.notify("Đã duyệt Tick xanh."); loadAdminSubTab(); };
-      GL.adminBanUser = async function (uid, days) {
-        const reason = prompt("Lý do ban:") || "Vi phạm quy định";
-        await db.ref(`users/${uid}/banInfo`).set({ active: true, days, until: days > 0 ? Date.now() + days * 86400000 : null, reason });
-        GL.notify("Đã ban tài khoản."); loadAdminSubTab();
       };
-      GL.adminUnbanUser = async function (uid) { await db.ref(`users/${uid}/banInfo`).remove(); GL.notify("Đã gỡ ban."); loadAdminSubTab(); };
+
+      GL._setAdminSub = function (t) { adminSubTab = t; GL.openAdminPanel(); };
+      GL.adminToggleTick = async function (uid, val) {
+        if (GL.usersMap[uid]) GL.usersMap[uid].verified = !!val;
+        if (db) { try { await db.ref(`users/${uid}/verified`).set(!!val); } catch (_) {} }
+        GL.notify("Đã cập nhật Tick xanh.");
+        GL.openAdminPanel();
+      };
       GL.adminSetMaintenance = async function (enabled) {
-        const message = (document.getElementById("adm-maint-msg")?.value || "Hệ thống đang bảo trì.").trim();
-        await db.ref("maintenance").set({ enabled: !!enabled, message, updatedAt: Date.now() });
-        GL.notify(enabled ? "Đã bật Bảo trì toàn server." : "Đã tắt Bảo trì."); loadAdminSubTab();
+        if (db) { try { await db.ref("maintenance").set({ enabled: !!enabled, updatedAt: Date.now() }); } catch (_) {} }
+        GL.notify(enabled ? "Đã bật Bảo trì." : "Đã tắt Bảo trì.");
       };
 
       GL.renderProfileTab = function () {
         const container = document.getElementById("gl-view-container");
         const me = GL.currentUser;
         if (!container || GL.activeTab !== "profile" || !me) return;
-        const elapsed = Date.now() - (me.lastNameChange || 0);
-        const canName = me.role === "super_admin" || !me.lastNameChange || elapsed >= SEVEN_DAYS_MS;
 
         container.innerHTML = `
           <div style="background:#FFF;min-height:calc(100dvh - 114px);padding:14px;display:flex;flex-direction:column;gap:12px;">
@@ -1552,22 +1476,17 @@
                   <div style="font-size:12px;color:#65676B;">SĐT: ${GL.escape(me.phone || "")}</div>
                 </div>
               </div>
-              <button class="gl-btn-soft" style="color:#E41E3F;" onclick="GL.logout()">Đăng xuất</button>
+              <button type="button" class="gl-btn-primary" style="background:#E41E3F;" onclick="GL.logout()">Đăng xuất</button>
             </div>
 
-            ${me.role === "super_admin" ? `<button class="gl-btn-primary" style="background:#18191A;padding:11px;" onclick="GL.openAdminPanel()">🛡️ Bảng Quản Trị Tối Cao</button>` : ""}
+            ${me.role === "super_admin" ? `<button type="button" class="gl-btn-primary" style="background:#18191A;padding:11px;" onclick="GL.openAdminPanel()">🛡️ Bảng Quản Trị Tối Cao</button>` : ""}
 
             <div style="border:1px solid #E4E6EB;border-radius:12px;padding:12px;">
-              <div style="font-weight:700;margin-bottom:8px;">Trang cá nhân &amp; Quyền riêng tư</div>
+              <div style="font-weight:700;margin-bottom:8px;">Trang cá nhân</div>
               <input id="pf-name" class="gl-input" type="text" value="${GL.escape(me.name || "")}" placeholder="Tên hiển thị" />
-              <div style="font-size:11px;color:${canName ? "#31A24C" : "#E41E3F"};margin-bottom:8px;">
-                ${canName ? "Đổi tên: Có thể đổi ngay (giới hạn 7 ngày/lần)" : `Đổi tên: Còn ${Math.ceil((SEVEN_DAYS_MS - elapsed) / 86400000)} ngày`}
-              </div>
               <input id="pf-bio" class="gl-input" type="text" value="${GL.escape(me.bio || "")}" placeholder="Tiểu sử..." />
               <input id="pf-city" class="gl-input" type="text" value="${GL.escape(me.city || "")}" placeholder="Nơi ở..." />
-              <label style="display:flex;gap:8px;font-size:13px;margin-bottom:6px;"><input id="pf-hide-city" type="checkbox" ${me.hideCity ? "checked" : ""} /> Ẩn nơi ở</label>
-              <label style="display:flex;gap:8px;font-size:13px;margin-bottom:10px;"><input id="pf-hide-friends" type="checkbox" ${me.hideFriends ? "checked" : ""} /> Ẩn danh sách bạn bè</label>
-              <button class="gl-btn-primary" style="width:100%;" onclick="GL.saveProfileInfo()">Lưu thông tin</button>
+              <button type="button" class="gl-btn-primary" style="width:100%;" onclick="GL.saveProfileInfo()">Lưu thông tin</button>
             </div>
 
             <div style="border:1px solid #E4E6EB;border-radius:12px;padding:12px;">
@@ -1580,16 +1499,8 @@
                 <input id="pf-new-pass" class="gl-input" style="margin-bottom:0;padding-right:42px;" type="password" placeholder="Mật khẩu mới (tối thiểu 6 ký tự)" />
                 <button type="button" onclick="GL.togglePassVis('pf-new-pass', this)" style="position:absolute;right:10px;top:50%;transform:translateY(-50%);font-size:17px;padding:4px;">👁️</button>
               </div>
-              <button class="gl-btn-soft" style="width:100%;" onclick="GL.changeUserPassword()">Cập nhật mật khẩu</button>
+              <button type="button" class="gl-btn-soft" style="width:100%;" onclick="GL.changeUserPassword()">Cập nhật mật khẩu</button>
             </div>
-
-            ${!me.verified ? `
-              <div style="border:1px solid #E4E6EB;border-radius:12px;padding:12px;">
-                <div style="font-weight:700;margin-bottom:8px;">Xin cấp Tick xanh</div>
-                <input id="pf-tick-reason" class="gl-input" type="text" placeholder="Lý do xin cấp Tick xanh..." />
-                <button class="gl-btn-primary" style="width:100%;" onclick="GL.requestBlueTick()">Gửi yêu cầu Tick xanh</button>
-              </div>
-            ` : ""}
           </div>
         `;
       };
@@ -1604,17 +1515,13 @@
         else if (tabName === "profile") GL.renderProfileTab();
       };
 
-      GL.onUserReady = function (user) {
-        attachNotificationListener(user.uid);
-        updateBadges();
+      GL.onUserReady = function () {
         GL.switchTab(GL.activeTab || "feed");
       };
 
       GL.onUsersUpdated = function () {
-        updateBadges();
         if (GL.activeTab === "feed") GL.renderFeedTab();
         else if (GL.activeTab === "friends") GL.renderFriendsTab();
-        else if (GL.activeTab === "noti") GL.renderNotiTab();
         else if (GL.activeTab === "profile") GL.renderProfileTab();
       };
     })();
